@@ -339,16 +339,16 @@ $("chk-simulator-mode").addEventListener("change", async (e) => {
 
 $("btn-scan-ble").addEventListener("click", async () => {
   $("btn-scan-ble").disabled = true;
-  $("btn-scan-ble").textContent = "Scanning BLE...";
+  $("btn-scan-ble").textContent = "Scanning BLE & ANT+...";
   try {
     const res = await apiJson("/api/sensors/scan", { method: "POST" });
-    $("scan-note").textContent = res.note || `Found ${res.devices.length} BLE device(s).`;
+    $("scan-note").textContent = res.note || `Found ${res.devices.length} sensor(s).`;
     renderScanResults(res.devices);
   } catch (err) {
     showToast(err.message);
   } finally {
     $("btn-scan-ble").disabled = false;
-    $("btn-scan-ble").textContent = "🔍 Scan BLE Devices";
+    $("btn-scan-ble").textContent = "🔍 Scan BLE & ANT+ Sensors";
   }
 });
 
@@ -370,26 +370,39 @@ $("btn-sim-restore-hr").addEventListener("click", async () => {
   showToast("Restored simulated Garmin Fenix 6 Pro HR.");
 });
 
+function transportBadgeHtml(transport) {
+  const isAnt = transport === "ant_plus";
+  const cls = isAnt ? "transport-ant_plus" : "transport-ble";
+  const text = isAnt ? "ANT+" : "BLE";
+  return `<span class="transport-badge ${cls}">${text}</span>`;
+}
+
 function renderScanResults(devices) {
   const wrap = $("scan-results");
   if (!devices || devices.length === 0) {
-    wrap.innerHTML = '<p class="hint">No BLE devices detected yet.</p>';
+    wrap.innerHTML = '<p class="hint">No BLE or ANT+ sensors detected yet.</p>';
     return;
   }
   wrap.innerHTML = devices
     .map((d) => {
       const roles = d.detected_roles.length ? d.detected_roles.join(", ") : "generic";
       const ergBadge = d.supports_erg_control ? " · ERG Ready" : "";
+      const meta =
+        d.transport === "ant_plus"
+          ? `ID #${d.ant_device_number ?? "?"} · Type ${d.ant_device_type ?? "?"}`
+          : `${escapeHtml(d.address)} · RSSI ${d.rssi ?? "?"} dBm`;
+      const devTypeArg = d.ant_device_type ?? "null";
+      const devNumArg = d.ant_device_number ?? "null";
       return `
         <div class="scan-device">
           <div>
-            <strong>${escapeHtml(d.name)}</strong>
-            <div class="hint">${escapeHtml(d.address)} · RSSI ${d.rssi ?? "?"} dBm · ${roles}${ergBadge}</div>
+            ${transportBadgeHtml(d.transport)}<strong>${escapeHtml(d.name)}</strong>
+            <div class="hint">${meta} · ${roles}${ergBadge}</div>
           </div>
           <div class="row-actions">
-            <button class="btn btn-secondary btn-sm" type="button" onclick="pairDevice('trainer','${escapeHtml(d.address)}','${escapeHtml(d.name)}')">Trainer</button>
-            <button class="btn btn-secondary btn-sm" type="button" onclick="pairDevice('heart_rate','${escapeHtml(d.address)}','${escapeHtml(d.name)}')">HR</button>
-            <button class="btn btn-secondary btn-sm" type="button" onclick="pairDevice('cadence','${escapeHtml(d.address)}','${escapeHtml(d.name)}')">Cadence</button>
+            <button class="btn btn-secondary btn-sm" type="button" onclick="pairDevice('trainer','${escapeHtml(d.address)}','${escapeHtml(d.name)}','${d.transport}',${devTypeArg},${devNumArg})">Trainer</button>
+            <button class="btn btn-secondary btn-sm" type="button" onclick="pairDevice('heart_rate','${escapeHtml(d.address)}','${escapeHtml(d.name)}','${d.transport}',${devTypeArg},${devNumArg})">HR</button>
+            <button class="btn btn-secondary btn-sm" type="button" onclick="pairDevice('cadence','${escapeHtml(d.address)}','${escapeHtml(d.name)}','${d.transport}',${devTypeArg},${devNumArg})">Cadence</button>
           </div>
         </div>
       `;
@@ -397,13 +410,20 @@ function renderScanResults(devices) {
     .join("");
 }
 
-window.pairDevice = async function (role, address, name) {
+window.pairDevice = async function (role, address, name, transport = "ble", antDeviceType = null, antDeviceNumber = null) {
   try {
     const status = await apiJson("/api/sensors/connect", {
       method: "POST",
-      body: JSON.stringify({ role, address, name }),
+      body: JSON.stringify({
+        role,
+        address,
+        name,
+        transport,
+        ant_device_type: antDeviceType,
+        ant_device_number: antDeviceNumber,
+      }),
     });
-    showToast(`${role.replace("_", " ")} -> ${status.state} (${status.device_name})`);
+    showToast(`${role.replace("_", " ")} (${transport === "ant_plus" ? "ANT+" : "BLE"}) -> ${status.state}`);
     const hub = await apiJson("/api/sensors/status");
     renderSensors(hub);
   } catch (err) {
@@ -474,9 +494,15 @@ $("btn-refresh-rides").addEventListener("click", loadRides);
 /* ---------- Live Snapshot & SVG Rendering ---------- */
 function renderSensors(hub) {
   const modePill = $("mode-pill");
-  modePill.textContent = hub.simulator_mode ? "SIMULATOR MODE" : "LIVE BLE HARDWARE";
+  modePill.textContent = hub.simulator_mode ? "SIMULATOR MODE" : "LIVE BLE + ANT+";
   modePill.className = hub.simulator_mode ? "pill pill-sim" : "pill pill-live";
   $("chk-simulator-mode").checked = hub.simulator_mode;
+
+  const antBox = $("ant-dongle-banner");
+  if (antBox) {
+    antBox.className = `ant-status-box ${hub.ant_dongle_detected ? "ant-status-ok" : "ant-status-warn"}`;
+    antBox.textContent = `ANT+ USB Radio: ${hub.ant_status_message || (hub.ant_dongle_detected ? "Ready" : "Not detected")}`;
+  }
 
   const banner = $("degraded-banner");
   const list = $("degraded-list");
@@ -490,7 +516,7 @@ function renderSensors(hub) {
   const roleLabels = {
     trainer: "Kurt Kinetic Smart Control (Trainer)",
     heart_rate: "Garmin Fenix 6 Pro (Heart Rate)",
-    cadence: "Bluetooth Cadence Sensor",
+    cadence: "Cadence Sensor (ANT+ / BLE)",
   };
   const cards = $("sensor-cards");
   cards.innerHTML = ["trainer", "heart_rate", "cadence"]
@@ -502,7 +528,7 @@ function renderSensors(hub) {
       return `
         <div class="sensor-item">
           <div class="sensor-item-head">
-            <strong>${roleLabels[role]}</strong>
+            <div>${transportBadgeHtml(s.transport)}<strong>${roleLabels[role]}</strong></div>
             <span class="sensor-state state-${s.state}">${s.state}</span>
           </div>
           <div class="hint">${escapeHtml(s.device_name || "Unpaired")} · ${escapeHtml(proto)}${erg}</div>

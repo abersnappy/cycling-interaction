@@ -32,10 +32,32 @@ async def test_full_garage_ride_lifecycle_and_fit_download(tmp_path: Path) -> No
         assert prof.status_code == 200
         assert prof.json()["ftp_watts"] == 220
 
-        # 2. Sensor scan & simulated HR dropout (graceful degradation)
+        # 2. Sensor scan (BLE + ANT+) & pairing mixed BLE trainer + ANT+ cadence sensor
         scan = await client.post("/api/sensors/scan")
         assert scan.status_code == 200
-        assert len(scan.json()["devices"]) == 3
+        scan_body = scan.json()
+        assert scan_body["ant_dongle_detected"] is True
+        transports = {d["transport"] for d in scan_body["devices"]}
+        assert transports == {"ble", "ant_plus"}
+
+        ant_cadence = next(
+            d
+            for d in scan_body["devices"]
+            if d["transport"] == "ant_plus" and "cadence" in d["detected_roles"]
+        )
+        pair_ant = await client.post(
+            "/api/sensors/connect",
+            json={
+                "role": "cadence",
+                "address": ant_cadence["address"],
+                "name": ant_cadence["name"],
+                "transport": "ant_plus",
+                "ant_device_type": ant_cadence["ant_device_type"],
+                "ant_device_number": ant_cadence["ant_device_number"],
+            },
+        )
+        assert pair_ant.status_code == 200
+        assert pair_ant.json()["transport"] == "ant_plus"
 
         drop = await client.post(
             "/api/sensors/simulator/dropout",

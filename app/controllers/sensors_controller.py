@@ -1,4 +1,4 @@
-"""REST controller for BLE sensor discovery, pairing, and Simulator Mode controls."""
+"""REST controller for dual BLE + ANT+ sensor discovery, pairing, and Simulator Mode."""
 
 from __future__ import annotations
 
@@ -19,13 +19,13 @@ router = APIRouter(prefix="/api/sensors", tags=["sensors"])
 
 
 def _ble(request: Request) -> BleSensorManager:
-    """Resolve BleSensorManager from FastAPI application state."""
+    """Resolve dual-transport BleSensorManager from FastAPI application state."""
     return request.app.state.ble_manager
 
 
 @router.get("/status", response_model=SensorHubState)
 async def get_sensor_status(request: Request) -> SensorHubState:
-    """Return connection health and any degraded-mode guidance across all sensors."""
+    """Return connection health, ANT+ dongle state, and degraded-mode guidance."""
     return _ble(request).get_hub_state()
 
 
@@ -34,12 +34,13 @@ async def scan_ble_sensors(
     request: Request,
     timeout_seconds: float = Query(default=4.0, ge=1.0, le=12.0),
 ) -> SensorScanResponse:
-    """Scan for Kurt Kinetic trainers, Garmin Fenix 6 Pro HR, and BLE cadence sensors."""
+    """Scan concurrently for BLE and ANT+ trainers, heart rate monitors, and cadence sensors."""
     ble = _ble(request)
-    devices, note = await ble.scan_devices(timeout_seconds=timeout_seconds)
+    devices, note, ant_detected = await ble.scan_devices(timeout_seconds=timeout_seconds)
     return SensorScanResponse(
         devices=devices,
         simulator_mode=ble.simulator_mode,
+        ant_dongle_detected=ant_detected,
         note=note,
     )
 
@@ -49,11 +50,14 @@ async def connect_ble_sensor(
     request: Request,
     payload: SensorConnectRequest,
 ) -> SensorConnectionStatus:
-    """Connect a discovered BLE peripheral to a cycling sensor role."""
+    """Connect a discovered BLE or ANT+ peripheral to a cycling sensor role."""
     return await _ble(request).connect_sensor(
         role=payload.role,
         address=payload.address,
         name=payload.name,
+        transport=payload.transport,
+        ant_device_number=payload.ant_device_number,
+        ant_device_type=payload.ant_device_type,
     )
 
 
@@ -62,7 +66,7 @@ async def disconnect_ble_sensor(
     request: Request,
     payload: SensorDisconnectRequest,
 ) -> SensorConnectionStatus:
-    """Disconnect the active sensor for a given role."""
+    """Disconnect the active BLE or ANT+ sensor for a given role."""
     return await _ble(request).disconnect_sensor(role=payload.role)
 
 

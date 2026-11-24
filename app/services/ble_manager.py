@@ -1,11 +1,14 @@
-"""BLE sensor hub manager (macOS CoreBluetooth via bleak) with built-in Simulator Mode.
+"""Dual-transport BLE (CoreBluetooth via bleak) + ANT+ (USB dongle via pyusb) sensor hub.
 
-Wraps hardware interactions with per-sensor 3-failure CircuitBreakers and provides
-clear, self-healing guidance when any sensor drops out or cannot be reached.
+Supports mixing and matching Bluetooth and ANT+ sensors in the same ride
+(e.g., Kurt Kinetic Smart Control over BLE, Garmin Fenix 6 Pro over BLE or ANT+,
+and an ANT+ cadence sensor via USB dongle), with built-in Simulator Mode and
+per-sensor 3-failure CircuitBreakers.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import random
@@ -21,6 +24,14 @@ from app.models.sensor import (
     SensorConnectionStatus,
     SensorHubState,
     SensorRole,
+    SensorTransport,
+)
+from app.services.ant_manager import AntPlusManager
+from app.services.ant_protocols import (
+    ANT_DEVICE_TYPE_CADENCE,
+    ANT_DEVICE_TYPE_FEC,
+    ANT_DEVICE_TYPE_HR,
+    make_ant_address,
 )
 from app.services.ble_protocols import (
     CPS_MEASUREMENT_UUID,
@@ -52,18 +63,18 @@ ROLE_GUIDANCE: dict[SensorRole, str] = {
     ),
     SensorRole.HEART_RATE: (
         "On your Garmin Fenix 6 Pro, enable Sensors & Accessories > "
-        "Wrist Heart Rate > Broadcast Heart Rate."
+        "Wrist Heart Rate > Broadcast Heart Rate (works over BLE or ANT+)."
     ),
     SensorRole.CADENCE: (
-        "Spin the cranks 2-3 times to wake your Bluetooth cadence sensor "
-        "and check its coin-cell battery."
+        "Spin the cranks 2-3 times to wake your ANT+ or Bluetooth cadence sensor "
+        "(ANT+ sensors require a USB ANT+ dongle on Mac)."
     ),
 }
 
 
 @dataclass
 class RawSensorReading:
-    """Latest raw measurements collected from either live BLE or Simulator."""
+    """Latest raw measurements collected across BLE, ANT+, or Simulator."""
 
     power_watts: int
     cadence_rpm: int | None
@@ -73,15 +84,22 @@ class RawSensorReading:
 
 
 class BleSensorManager:
-    """Manages BLE trainer, Fenix 6 Pro HR, and cadence connections plus Simulator Mode."""
+    """Unified dual-transport sensor hub managing BLE, ANT+, and built-in Simulator Mode."""
 
-    def __init__(self, telemetry: TelemetryEngine | None = None) -> None:
-        """Initialize the BLE sensor manager in safe Simulator Mode by default.
+    def __init__(
+        self,
+        telemetry: TelemetryEngine | None = None,
+        ant_manager: AntPlusManager | None = None,
+    ) -> None:
+        """Initialize the sensor hub in safe Simulator Mode by default.
 
         Args:
-            telemetry: Optional TelemetryEngine for recording BLE execution health.
+            telemetry: Optional TelemetryEngine for recording sensor health.
+            ant_manager: Optional AntPlusManager for USB ANT+ dongle operations.
         """
         self._telemetry = telemetry or TelemetryEngine()
+        self._ant = ant_manager or AntPlusManager(telemetry=self._telemetry)
+
         self._simulator_mode: bool = True
         self._sim_target_watts: int = 160
         self._sim_current_power: float = 150.0
@@ -116,13 +134,18 @@ class BleSensorManager:
         """Return True when Simulator Mode is active."""
         return self._simulator_mode
 
+    @property
+    def ant_manager(self) -> AntPlusManager:
+        """Expose the underlying AntPlusManager for diagnostics and testing."""
+        return self._ant
+
     def set_simulator_mode(
         self, enabled: bool, base_power_watts: int | None = None
     ) -> SensorHubState:
-        """Switch between built-in Simulator Mode and live BLE hardware mode.
+        """Switch between built-in Simulator Mode and live BLE + ANT+ hardware mode.
 
         Args:
-            enabled: True to enable simulated sensors; False for real BLE devices.
+            enabled: True to enable simulated sensors; False for real hardware.
             base_power_watts: Optional starting wattage for simulated trainer output.
 
         Returns:
@@ -139,10 +162,12 @@ class BleSensorManager:
                 self._sim_dropouts[role] = False
             self._apply_simulator_statuses()
         else:
+            self._ant.probe_dongle()
             for role in SensorRole:
-                if self._clients[role] is None:
+                if self._clients[role] is None and not self._ant.has_active_role(role):
                     self._statuses[role] = SensorConnectionStatus(
                         role=role,
+                        transport=SensorTransport.BLE,
                         state=ConnectionState.DISCONNECTED,
                         guidance=ROLE_GUIDANCE[role],
                     )
@@ -162,7 +187,7 @@ class BleSensorManager:
         breaker = self._breakers[role]
         if dropped:
             for idx in range(3):
-                breaker.record_failure(f"Simulated BLE timeout #{idx + 1} for {role.value}")
+                breaker.record_failure(f"Simulated timeout #{idx + 1} for {role.value}")
             self._statuses[role] = self._statuses[role].model_copy(
                 update={
                     "state": ConnectionState.DEGRADED,
@@ -172,10 +197,10 @@ class BleSensorManager:
                 }
             )
             self._telemetry.record(
-                agent_name=f"ble_sensor_{role.value}",
+                agent_name=f"sensor_{role.value}",
                 latency_seconds=0.0,
                 status="DEGRADED",
-                details={"reason": "Simulated BLE dropout", "circuit_open": breaker.is_open},
+                details={"reason": "Simulated sensor dropout", "circuit_open": breaker.is_open},
             )
         else:
             breaker.reset()
@@ -185,21 +210,22 @@ class BleSensorManager:
 
     async def scan_devices(
         self, timeout_seconds: float = 4.0
-    ) -> tuple[list[DiscoveredDevice], str | None]:
-        """Scan for nearby BLE cycling peripherals via macOS CoreBluetooth (or simulated list).
+    ) -> tuple[list[DiscoveredDevice], str | None, bool]:
+        """Scan for nearby BLE and ANT+ cycling peripherals concurrently.
 
         Args:
-            timeout_seconds: Duration of the BLE discovery scan.
+            timeout_seconds: Duration of the radio discovery scan.
 
         Returns:
-            Tuple of (discovered devices list, optional informational note).
+            Tuple of (discovered devices list, optional status note, ant_dongle_detected).
         """
         if self._simulator_mode:
             return (
                 [
                     DiscoveredDevice(
                         address="SIM-KINETIC-001",
-                        name="Kurt Kinetic Smart Control (Simulated)",
+                        name="Kurt Kinetic Smart Control (BLE Sim)",
+                        transport=SensorTransport.BLE,
                         rssi=-48,
                         service_uuids=["00001826-0000-1000-8000-00805f9b34fb"],
                         detected_roles=[SensorRole.TRAINER],
@@ -207,25 +233,73 @@ class BleSensorManager:
                     ),
                     DiscoveredDevice(
                         address="SIM-FENIX6-002",
-                        name="Garmin Fenix 6 Pro (Simulated HR)",
+                        name="Garmin Fenix 6 Pro (BLE HR Sim)",
+                        transport=SensorTransport.BLE,
                         rssi=-52,
                         service_uuids=["0000180d-0000-1000-8000-00805f9b34fb"],
                         detected_roles=[SensorRole.HEART_RATE],
                         supports_erg_control=False,
                     ),
                     DiscoveredDevice(
+                        address=make_ant_address(ANT_DEVICE_TYPE_CADENCE, 41205),
+                        name="ANT+ Bike Cadence Sensor #41205 (Sim)",
+                        transport=SensorTransport.ANT_PLUS,
+                        ant_device_number=41205,
+                        ant_device_type=ANT_DEVICE_TYPE_CADENCE,
+                        detected_roles=[SensorRole.CADENCE],
+                        supports_erg_control=False,
+                    ),
+                    DiscoveredDevice(
                         address="SIM-CADENCE-003",
-                        name="BLE Cadence Sensor (Simulated)",
+                        name="BLE Cadence Sensor (Sim)",
+                        transport=SensorTransport.BLE,
                         rssi=-56,
                         service_uuids=["00001816-0000-1000-8000-00805f9b34fb"],
                         detected_roles=[SensorRole.CADENCE],
                         supports_erg_control=False,
                     ),
+                    DiscoveredDevice(
+                        address=make_ant_address(ANT_DEVICE_TYPE_HR, 20884),
+                        name="Garmin Fenix 6 Pro ANT+ HR #20884 (Sim)",
+                        transport=SensorTransport.ANT_PLUS,
+                        ant_device_number=20884,
+                        ant_device_type=ANT_DEVICE_TYPE_HR,
+                        detected_roles=[SensorRole.HEART_RATE],
+                        supports_erg_control=False,
+                    ),
+                    DiscoveredDevice(
+                        address=make_ant_address(ANT_DEVICE_TYPE_FEC, 51002),
+                        name="ANT+ FE-C Smart Trainer #51002 (Sim)",
+                        transport=SensorTransport.ANT_PLUS,
+                        ant_device_number=51002,
+                        ant_device_type=ANT_DEVICE_TYPE_FEC,
+                        detected_roles=[SensorRole.TRAINER],
+                        supports_erg_control=True,
+                    ),
                 ],
-                "Simulator Mode is active. Toggle Simulator Mode OFF to scan real Bluetooth "
-                "hardware.",
+                "Simulator Mode is active (showing simulated BLE + ANT+ devices). "
+                "Toggle Simulator Mode OFF to scan real Bluetooth and USB ANT+ hardware.",
+                True,
             )
 
+        ble_task = self._scan_ble(timeout_seconds=timeout_seconds)
+        ant_task = self._ant.scan_devices(timeout_seconds=min(timeout_seconds, 3.5))
+        (ble_devices, ble_note), (ant_devices, ant_note) = await asyncio.gather(ble_task, ant_task)
+
+        combined = ant_devices + ble_devices
+        combined.sort(
+            key=lambda d: (
+                0 if d.detected_roles else 1,
+                0 if d.transport == SensorTransport.ANT_PLUS else 1,
+                -(d.rssi or -999),
+            )
+        )
+
+        notes = [n for n in (ble_note, ant_note) if n]
+        return combined, " | ".join(notes) if notes else None, self._ant.dongle_info.detected
+
+    async def _scan_ble(self, timeout_seconds: float) -> tuple[list[DiscoveredDevice], str | None]:
+        """Run a CoreBluetooth BLE discovery scan."""
         with self._telemetry.track("ble_scan") as ctx:
             try:
                 discovered = await BleakScanner.discover(timeout=timeout_seconds, return_adv=True)
@@ -235,8 +309,8 @@ class BleSensorManager:
                 logger.warning("BLE scan failed: %s", exc)
                 return (
                     [],
-                    "Bluetooth scan failed. Grant Bluetooth permission to Terminal/Python in "
-                    "macOS System Settings > Privacy & Security > Bluetooth, or use Simulator.",
+                    "Bluetooth scan failed. Grant Bluetooth permission in "
+                    "macOS System Settings > Privacy & Security > Bluetooth.",
                 )
 
             devices: list[DiscoveredDevice] = []
@@ -248,9 +322,6 @@ class BleSensorManager:
                     service_uuids=list(getattr(adv, "service_uuids", []) or []),
                 )
                 devices.append(classified)
-
-            # Prioritize devices that match cycling sensor roles
-            devices.sort(key=lambda d: (0 if d.detected_roles else 1, -(d.rssi or -999)))
             return devices, None
 
     async def connect_sensor(
@@ -258,37 +329,72 @@ class BleSensorManager:
         role: SensorRole,
         address: str,
         name: str | None = None,
+        transport: SensorTransport = SensorTransport.BLE,
+        ant_device_number: int | None = None,
+        ant_device_type: int | None = None,
     ) -> SensorConnectionStatus:
-        """Connect a BLE sensor to a given role under circuit-breaker protection.
+        """Connect a BLE or ANT+ sensor to a given role under circuit-breaker protection.
 
         Args:
             role: Target sensor role (trainer, heart_rate, or cadence).
-            address: BLE device address/UUID.
+            address: BLE UUID/address or canonical `ant:<type>:<number>` identifier.
             name: Optional human-friendly device name.
+            transport: Wireless transport ('ble' or 'ant_plus').
+            ant_device_number: Optional ANT+ 16-bit sensor number.
+            ant_device_type: Optional ANT+ profile type (17, 120, 121, 122).
 
         Returns:
             Updated SensorConnectionStatus.
         """
+        effective_transport = (
+            SensorTransport.ANT_PLUS
+            if transport == SensorTransport.ANT_PLUS or address.lower().startswith("ant:")
+            else SensorTransport.BLE
+        )
+
         if self._simulator_mode:
             self._sim_dropouts[role] = False
             self._breakers[role].reset()
+            if effective_transport == SensorTransport.ANT_PLUS:
+                dev_type = ant_device_type or (
+                    ANT_DEVICE_TYPE_FEC
+                    if role == SensorRole.TRAINER
+                    else ANT_DEVICE_TYPE_HR
+                    if role == SensorRole.HEART_RATE
+                    else ANT_DEVICE_TYPE_CADENCE
+                )
+                proto = f"ANT+ Type {dev_type} (Sim)"
+            else:
+                proto = "FTMS (Sim)" if role == SensorRole.TRAINER else f"BLE {role.value} (Sim)"
             self._statuses[role] = SensorConnectionStatus(
                 role=role,
+                transport=effective_transport,
                 state=ConnectionState.SIMULATED,
                 device_name=name or f"Simulated {role.value}",
                 device_address=address,
-                protocol="FTMS (Simulated)"
-                if role == SensorRole.TRAINER
-                else f"BLE {role.value} (Sim)",
+                protocol=proto,
                 erg_supported=(role == SensorRole.TRAINER),
                 last_seen_at=datetime.now(UTC),
             )
             return self._statuses[role]
 
         await self.disconnect_sensor(role)
+
+        if effective_transport == SensorTransport.ANT_PLUS:
+            status = await self._ant.connect_sensor(
+                role=role,
+                address=address,
+                name=name,
+                ant_device_type=ant_device_type,
+                ant_device_number=ant_device_number,
+            )
+            self._statuses[role] = status
+            return status
+
         breaker = self._breakers[role]
         self._statuses[role] = SensorConnectionStatus(
             role=role,
+            transport=SensorTransport.BLE,
             state=ConnectionState.CONNECTING,
             device_name=name or address,
             device_address=address,
@@ -304,6 +410,7 @@ class BleSensorManager:
             self._clients[role] = client
             status = SensorConnectionStatus(
                 role=role,
+                transport=SensorTransport.BLE,
                 state=ConnectionState.CONNECTED,
                 device_name=name or address,
                 device_address=address,
@@ -321,6 +428,7 @@ class BleSensorManager:
         def _fallback() -> SensorConnectionStatus:
             status = SensorConnectionStatus(
                 role=role,
+                transport=SensorTransport.BLE,
                 state=ConnectionState.DEGRADED,
                 device_name=name or address,
                 device_address=address,
@@ -339,7 +447,7 @@ class BleSensorManager:
             return result.value
 
     async def disconnect_sensor(self, role: SensorRole) -> SensorConnectionStatus:
-        """Gracefully disconnect a live BLE sensor or reset a simulated one.
+        """Gracefully disconnect either a BLE client or an ANT+ channel for a role.
 
         Args:
             role: Sensor role to disconnect.
@@ -347,6 +455,9 @@ class BleSensorManager:
         Returns:
             Updated SensorConnectionStatus.
         """
+        if self._ant.has_active_role(role):
+            await self._ant.disconnect_role(role)
+
         client = self._clients.get(role)
         self._clients[role] = None
         if client is not None:
@@ -354,7 +465,7 @@ class BleSensorManager:
                 if client.is_connected:
                     await client.disconnect()
             except Exception as exc:
-                logger.warning("Error disconnecting %s sensor: %s", role.value, exc)
+                logger.warning("Error disconnecting %s BLE sensor: %s", role.value, exc)
 
         if role == SensorRole.CADENCE:
             self._cadence_tracker.reset()
@@ -367,19 +478,21 @@ class BleSensorManager:
 
         self._statuses[role] = SensorConnectionStatus(
             role=role,
+            transport=SensorTransport.BLE,
             state=ConnectionState.DISCONNECTED,
             guidance=ROLE_GUIDANCE[role],
         )
         return self._statuses[role]
 
     async def disconnect_all(self) -> None:
-        """Cleanly disconnect all live BLE clients on application shutdown."""
+        """Cleanly disconnect all live BLE clients and ANT+ USB channels on shutdown."""
         for role in SensorRole:
             if self._clients.get(role) is not None:
                 await self.disconnect_sensor(role)
+        await self._ant.disconnect_all()
 
     async def set_erg_target_watts(self, target_watts: int) -> bool:
-        """Send an ERG resistance target in watts to the Kurt Kinetic Smart Control trainer.
+        """Send an ERG resistance target in watts over BLE FTMS/Kinetic or ANT+ FE-C.
 
         Args:
             target_watts: Desired power target in watts.
@@ -392,6 +505,13 @@ class BleSensorManager:
 
         if self._simulator_mode:
             return not self._sim_dropouts[SensorRole.TRAINER]
+
+        if self._ant.has_active_role(SensorRole.TRAINER):
+            ok = await self._ant.set_erg_target_watts(clamped)
+            ant_status = self._ant.get_role_status(SensorRole.TRAINER)
+            if ant_status is not None:
+                self._statuses[SensorRole.TRAINER] = ant_status
+            return ok
 
         client = self._clients.get(SensorRole.TRAINER)
         if client is None or not client.is_connected:
@@ -429,16 +549,22 @@ class BleSensorManager:
         return bool(result.value)
 
     def read_telemetry(self, target_watts: int | None = None) -> RawSensorReading:
-        """Read the latest 1 Hz sensor metrics from Simulator Mode or live BLE buffers.
+        """Read merged 1 Hz telemetry from Simulator Mode or live BLE + ANT+ buffers.
 
         Args:
             target_watts: Current workout ERG target wattage (used by Simulator ramp).
 
         Returns:
-            RawSensorReading containing power, cadence, heart rate, and any active warnings.
+            RawSensorReading containing merged power, cadence, heart rate, and warnings.
         """
         if self._simulator_mode:
             return self._read_simulated_telemetry(target_watts)
+
+        # Sync latest ANT+ statuses into the unified status map
+        for role in SensorRole:
+            ant_status = self._ant.get_role_status(role)
+            if ant_status is not None:
+                self._statuses[role] = ant_status
 
         warnings: list[str] = []
         degraded = False
@@ -458,16 +584,38 @@ class BleSensorManager:
                     f"{role.value.replace('_', ' ').title()} signal stalled. {ROLE_GUIDANCE[role]}"
                 )
 
+        power_watts = (
+            self._ant.get_live_reading(SensorRole.TRAINER) or 0
+            if self._ant.has_active_role(SensorRole.TRAINER)
+            else self._live_power_watts
+        )
+        heart_rate_bpm = (
+            self._ant.get_live_reading(SensorRole.HEART_RATE)
+            if self._ant.has_active_role(SensorRole.HEART_RATE)
+            else self._live_hr_bpm
+        )
+        cadence_rpm = (
+            self._ant.get_live_reading(SensorRole.CADENCE)
+            if self._ant.has_active_role(SensorRole.CADENCE)
+            else self._live_cadence_rpm
+        )
+
         return RawSensorReading(
-            power_watts=self._live_power_watts,
-            cadence_rpm=self._live_cadence_rpm,
-            heart_rate_bpm=self._live_hr_bpm,
+            power_watts=power_watts,
+            cadence_rpm=cadence_rpm,
+            heart_rate_bpm=heart_rate_bpm,
             degraded=degraded,
             warnings=warnings,
         )
 
     def get_hub_state(self) -> SensorHubState:
-        """Return aggregate status across all cycling sensor roles."""
+        """Return aggregate status across BLE, ANT+ dongle, and all cycling sensor roles."""
+        if not self._simulator_mode:
+            for role in SensorRole:
+                ant_status = self._ant.get_role_status(role)
+                if ant_status is not None:
+                    self._statuses[role] = ant_status
+
         warnings: list[str] = []
         degraded = False
         for role, status in self._statuses.items():
@@ -475,27 +623,39 @@ class BleSensorManager:
                 degraded = True
                 label = role.value.replace("_", " ").title()
                 warnings.append(f"{label} disconnected: {status.guidance or ROLE_GUIDANCE[role]}")
+
+        if self._simulator_mode:
+            ant_detected = True
+            ant_msg = "Simulated ANT+ USB dongle active (BLE + ANT+ both available)."
+        else:
+            ant_detected = self._ant.dongle_info.detected
+            ant_msg = self._ant.dongle_info.message
+
         return SensorHubState(
             simulator_mode=self._simulator_mode,
+            ant_dongle_detected=ant_detected,
+            ant_status_message=ant_msg,
             degraded=degraded,
             warnings=warnings,
             sensors=dict(self._statuses),
         )
 
     def _apply_simulator_statuses(self) -> None:
-        """Populate sensor statuses for built-in Simulator Mode."""
+        """Populate default simulated BLE + ANT+ sensor statuses matching user's garage setup."""
         now = datetime.now(UTC)
         self._statuses[SensorRole.TRAINER] = SensorConnectionStatus(
             role=SensorRole.TRAINER,
+            transport=SensorTransport.BLE,
             state=ConnectionState.SIMULATED,
             device_name="Kurt Kinetic Smart Control (Sim)",
             device_address="SIM-KINETIC-001",
-            protocol="FTMS (Simulated)",
+            protocol="FTMS BLE (Sim)",
             erg_supported=True,
             last_seen_at=now,
         )
         self._statuses[SensorRole.HEART_RATE] = SensorConnectionStatus(
             role=SensorRole.HEART_RATE,
+            transport=SensorTransport.BLE,
             state=ConnectionState.SIMULATED,
             device_name="Garmin Fenix 6 Pro (Sim HR)",
             device_address="SIM-FENIX6-002",
@@ -505,10 +665,11 @@ class BleSensorManager:
         )
         self._statuses[SensorRole.CADENCE] = SensorConnectionStatus(
             role=SensorRole.CADENCE,
+            transport=SensorTransport.ANT_PLUS,
             state=ConnectionState.SIMULATED,
-            device_name="BLE Cadence Sensor (Sim)",
-            device_address="SIM-CADENCE-003",
-            protocol="BLE CSC 0x1816 (Sim)",
+            device_name="ANT+ Bike Cadence Sensor #41205 (Sim)",
+            device_address=make_ant_address(ANT_DEVICE_TYPE_CADENCE, 41205),
+            protocol="ANT+ Type 122 (Sim)",
             erg_supported=False,
             last_seen_at=now,
         )
@@ -518,18 +679,15 @@ class BleSensorManager:
         self._sim_tick_count += 1
         desired = float(target_watts if target_watts is not None else self._sim_target_watts)
 
-        # Smooth exponential ramp toward target ERG watts + subtle natural pedal ripple
         self._sim_current_power += (desired - self._sim_current_power) * 0.35
         wave = math.sin(self._sim_tick_count * 0.4) * 3.0
         jitter = random.uniform(-3.0, 3.0)
         sim_power = max(0, round(self._sim_current_power + wave + jitter))
 
-        # Heart rate lags power realistically
         target_hr = min(182.0, max(98.0, 92.0 + (sim_power * 0.32)))
         self._sim_current_hr += (target_hr - self._sim_current_hr) * 0.08
         sim_hr = round(self._sim_current_hr + random.uniform(-1.0, 1.0))
 
-        # Cadence tracks effort naturally around 86-98 RPM
         target_cad = 84.0 + min(16.0, max(0.0, (sim_power - 110.0) * 0.08))
         self._sim_current_cadence += (target_cad - self._sim_current_cadence) * 0.25
         sim_cad = max(60, min(115, round(self._sim_current_cadence + random.uniform(-1.5, 1.5))))
@@ -588,7 +746,6 @@ class BleSensorManager:
             await client.start_notify(CSC_MEASUREMENT_UUID, self._on_csc_notify)
             return "BLE Cadence (0x1816)", False
 
-        # Trainer role: prefer standard FTMS, fallback to Kinetic Smart Control, then CPS
         if FTMS_INDOOR_BIKE_DATA_UUID in available_chars:
             await client.start_notify(FTMS_INDOOR_BIKE_DATA_UUID, self._on_ftms_notify)
             erg_supported = False
@@ -662,7 +819,11 @@ class BleSensorManager:
             reading = parse_ftms_indoor_bike_data(bytes(data))
             if reading.power_watts is not None:
                 self._live_power_watts = reading.power_watts
-            if reading.cadence_rpm is not None and self._clients[SensorRole.CADENCE] is None:
+            if (
+                reading.cadence_rpm is not None
+                and self._clients[SensorRole.CADENCE] is None
+                and not self._ant.has_active_role(SensorRole.CADENCE)
+            ):
                 self._live_cadence_rpm = reading.cadence_rpm
             self._statuses[SensorRole.TRAINER].last_seen_at = datetime.now(UTC)
             self._statuses[SensorRole.TRAINER].state = ConnectionState.CONNECTED
@@ -678,6 +839,7 @@ class BleSensorManager:
                 reading.cumulative_crank_revs is not None
                 and reading.last_crank_event_time is not None
                 and self._clients[SensorRole.CADENCE] is None
+                and not self._ant.has_active_role(SensorRole.CADENCE)
             ):
                 self._live_cadence_rpm = self._cadence_tracker.update_crank_data(
                     reading.cumulative_crank_revs, reading.last_crank_event_time

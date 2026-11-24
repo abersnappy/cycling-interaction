@@ -12,7 +12,7 @@
       <div class="brand-mark" aria-hidden="true">⚡</div>
       <div>
         <h1>Garage Cycling Partner</h1>
-        <p class="subtitle">Kurt Kinetic Smart Control · Garmin Fenix 6 Pro · BLE Cadence</p>
+        <p class="subtitle">Kurt Kinetic Smart Control · Garmin Fenix 6 Pro · BLE &amp; ANT+ Sensors</p>
       </div>
     </div>
 
@@ -223,22 +223,24 @@
       <div class="two-col">
         <section class="card">
           <div class="card-header">
-            <h2>BLE Sensor Hub</h2>
+            <h2>BLE &amp; ANT+ Sensor Hub</h2>
             <label class="toggle-label">
               <input id="chk-simulator-mode" type="checkbox" checked />
               <span>Simulator Mode</span>
             </label>
           </div>
           <p class="hint">
-            Keep Simulator Mode ON to test away from your bike. Turn it OFF in the garage to scan
-            and pair your Kurt Kinetic Smart Control, Garmin Fenix 6 Pro, and BLE cadence sensor.
+            Mix and match Bluetooth and ANT+ sensors in the same ride. Turn Simulator Mode OFF in
+            the garage to scan Bluetooth and USB ANT+ hardware simultaneously.
           </p>
+
+          <div id="ant-dongle-banner" class="ant-status-box">Checking USB ANT+ radio...</div>
 
           <div id="sensor-cards" class="sensor-grid"></div>
 
           <div class="sensor-toolbar">
             <button id="btn-scan-ble" class="btn btn-primary" type="button">
-              🔍 Scan BLE Devices
+              🔍 Scan BLE &amp; ANT+ Sensors
             </button>
             <button id="btn-sim-drop-hr" class="btn btn-secondary" type="button">
               Simulate HR Dropout
