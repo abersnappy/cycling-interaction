@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Garage Cycling Training Partner</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar" role="banner">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">⚡</div>
+      <div>
+        <h1>Garage Cycling Partner</h1>
+        <p class="subtitle">Kurt Kinetic Smart Control · Garmin Fenix 6 Pro · BLE Cadence</p>
+      </div>
+    </div>
+
+    <nav class="tabs" role="tablist" aria-label="Main sections">
+      <button id="tab-ride" class="tab active" role="tab" aria-selected="true" data-view="view-ride">
+        Live Ride HUD
+      </button>
+      <button id="tab-sensors" class="tab" role="tab" aria-selected="false" data-view="view-sensors">
+        Sensors &amp; Profile
+      </button>
+      <button id="tab-history" class="tab" role="tab" aria-selected="false" data-view="view-history">
+        Ride History &amp; .FIT
+      </button>
+    </nav>
+
+    <div class="header-status">
+      <span id="mode-pill" class="pill pill-sim">SIMULATOR MODE</span>
+      <span id="stream-pill" class="pill pill-ok" aria-live="polite">SSE LIVE</span>
+    </div>
+  </header>
+
+  <div id="degraded-banner" class="alert-banner hidden" role="alert" aria-live="assertive">
+    <div class="alert-icon" aria-hidden="true">⚠</div>
+    <div class="alert-body">
+      <strong>Sensor Degraded — Ride Recording Continues Safely</strong>
+      <ul id="degraded-list"></ul>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <main class="container" role="main">
+    <!-- VIEW 1: LIVE RIDE HUD -->
+    <section id="view-ride" class="view active" aria-labelledby="tab-ride">
+      <!-- Pre-ride / Quick Start Config -->
+      <div id="setup-panel" class="card setup-card">
+        <div class="card-header">
+          <h2>Session Setup</h2>
+          <span class="hint">Defaults are ready — click Start Ride immediately or customize below.</span>
+        </div>
+        <form id="start-ride-form" class="setup-grid">
+          <div class="field">
+            <label for="ride-workout">Workout Mode <span class="req">*</span></label>
+            <select id="ride-workout" name="workout_id" required></select>
+          </div>
+
+          <div class="field">
+            <label for="ride-pacer-mode">Virtual Partner <span class="req">*</span></label>
+            <select id="ride-pacer-mode" name="pacer_mode" required>
+              <option value="bot" selected>Pacer Bot (Target Watts)</option>
+              <option value="ghost">Past-Ride Ghost</option>
+              <option value="off">Off (Solo)</option>
+            </select>
+          </div>
+
+          <div class="field" id="field-pacer-watts">
+            <label for="pacer-watts">Pacer Target Watts <span class="req">*</span></label>
+            <input id="pacer-watts" type="number" min="50" max="800" value="180" required />
+            <small class="field-help">Default: 180W (adjust relative to your FTP)</small>
+          </div>
+
+          <div class="field hidden" id="field-ghost-ride">
+            <label for="ghost-ride-select">Ghost Ride <span class="req">*</span></label>
+            <select id="ghost-ride-select"></select>
+            <small class="field-help">Race against your exact past ride timeline</small>
+          </div>
+
+          <div class="field hidden" id="field-free-watts">
+            <label for="free-ride-watts">Free Ride ERG Watts <span class="req">*</span></label>
+            <input id="free-ride-watts" type="number" min="40" max="1000" value="160" />
+            <small class="field-help">Adjustable live mid-ride (+/- 10W)</small>
+          </div>
+
+          <div class="field">
+            <label for="ride-title">Ride Title (Optional)</label>
+            <input id="ride-title" type="text" maxlength="120" placeholder="Auto-named from workout" />
+          </div>
+
+          <div class="field action-field">
+            <button id="btn-start-ride" type="submit" class="btn btn-primary btn-lg">
+              ▶ Start Ride
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Primary High-Contrast Telemetry HUD -->
+      <div class="hud-meta-bar">
+        <div>
+          <span id="hud-status-badge" class="badge badge-idle">IDLE</span>
+          <span id="hud-title" class="hud-title">Ready to Ride</span>
+        </div>
+        <div class="hud-clock">
+          <span class="clock-label">ELAPSED</span>
+          <span id="hud-elapsed" class="clock-value">00:00</span>
+        </div>
+        <div class="hud-controls">
+          <button id="btn-bias-down" class="btn btn-secondary" type="button" title="Keyboard: -">
+            −5% ERG
+          </button>
+          <span id="hud-bias-value" class="bias-readout">100%</span>
+          <button id="btn-bias-up" class="btn btn-secondary" type="button" title="Keyboard: +">
+            +5% ERG
+          </button>
+          <button id="btn-pause-resume" class="btn btn-warn" type="button" disabled title="Keyboard: Space">
+            ⏸ Pause
+          </button>
+          <button id="btn-finish-ride" class="btn btn-danger" type="button" disabled>
+            ■ Finish &amp; Save
+          </button>
+        </div>
+      </div>
+
+      <div class="metrics-grid" aria-label="Live cycling metrics">
+        <article class="metric-card metric-power">
+          <div class="metric-label">POWER (3s AVG)</div>
+          <div class="metric-value">
+            <span id="val-power-3s">0</span><span class="unit">W</span>
+          </div>
+          <div class="metric-sub">
+            Instant: <strong id="val-power-inst">0W</strong> · ERG Target:
+            <strong id="val-target-watts" class="accent-cyan">—</strong>
+          </div>
+        </article>
+
+        <article class="metric-card metric-cadence">
+          <div class="metric-label">CADENCE</div>
+          <div class="metric-value">
+            <span id="val-cadence">--</span><span class="unit">RPM</span>
+          </div>
+          <div class="metric-sub">
+            Target: <strong id="val-target-cadence">--</strong>
+          </div>
+        </article>
+
+        <article class="metric-card metric-hr">
+          <div class="metric-label">HEART RATE (FENIX 6 PRO)</div>
+          <div class="metric-value">
+            <span id="val-hr">--</span><span class="unit">BPM</span>
+          </div>
+          <div class="metric-sub">
+            Zone: <strong id="val-hr-pct">--% Max</strong>
+          </div>
+        </article>
+
+        <article class="metric-card metric-speed">
+          <div class="metric-label">VIRTUAL SPEED &amp; DIST</div>
+          <div class="metric-value">
+            <span id="val-speed-mph">0.0</span><span class="unit">MPH</span>
+          </div>
+          <div class="metric-sub">
+            <strong id="val-speed-kmh">0.0 km/h</strong> · Dist:
+            <strong id="val-distance">0.00 km</strong>
+          </div>
+        </article>
+      </div>
+
+      <!-- Virtual Training Partner Track -->
+      <section class="card pacer-card" aria-label="Virtual Training Partner">
+        <div class="pacer-header">
+          <div>
+            <h3>Virtual Partner: <span id="pacer-label">Pacer Bot</span></h3>
+            <p class="hint">
+              Partner Output: <strong id="pacer-watts-live">0W</strong> ·
+              Partner Speed: <strong id="pacer-speed-live">0.0 mph</strong>
+            </p>
+          </div>
+          <div id="pacer-gap-badge" class="gap-badge gap-even">Even</div>
+        </div>
+        <svg id="pacer-svg" class="pacer-svg" viewBox="0 0 800 96" role="img" aria-label="Virtual partner distance gap track"></svg>
+      </section>
+
+      <!-- Structured Workout Timeline & Coaching Cue -->
+      <section class="card workout-card" aria-label="Structured workout timeline">
+        <div class="workout-header">
+          <div>
+            <h3 id="wo-step-name">Select a workout to begin</h3>
+            <p id="wo-cue" class="cue-text">Shortcuts: Space = Pause/Resume · +/- = Adjust ERG intensity</p>
+          </div>
+          <div class="interval-countdown">
+            <span class="clock-label">INTERVAL LEFT</span>
+            <span id="wo-step-remaining" class="countdown-value">00:00</span>
+            <span id="wo-next-step" class="hint">Next: —</span>
+          </div>
+        </div>
+        <svg id="workout-svg" class="workout-svg" viewBox="0 0 800 150" role="img" aria-label="Structured workout power profile"></svg>
+      </section>
+
+      <!-- Post-ride quick summary banner -->
+      <div id="ride-saved-card" class="card saved-card hidden" aria-live="polite">
+        <div>
+          <h3>Ride Saved!</h3>
+          <p id="saved-summary-text"></p>
+        </div>
+        <div class="saved-actions">
+          <a id="btn-download-last-fit" class="btn btn-primary" href="#" download>
+            ⬇ Download .FIT for Garmin Connect / Strava
+          </a>
+          <button id="btn-goto-history" class="btn btn-secondary" type="button">
+            View Ride History
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: SENSORS & PROFILE -->
+    <section id="view-sensors" class="view" aria-labelledby="tab-sensors">
+      <div class="two-col">
+        <section class="card">
+          <div class="card-header">
+            <h2>BLE Sensor Hub</h2>
+            <label class="toggle-label">
+              <input id="chk-simulator-mode" type="checkbox" checked />
+              <span>Simulator Mode</span>
+            </label>
+          </div>
+          <p class="hint">
+            Keep Simulator Mode ON to test away from your bike. Turn it OFF in the garage to scan
+            and pair your Kurt Kinetic Smart Control, Garmin Fenix 6 Pro, and BLE cadence sensor.
+          </p>
+
+          <div id="sensor-cards" class="sensor-grid"></div>
+
+          <div class="sensor-toolbar">
+            <button id="btn-scan-ble" class="btn btn-primary" type="button">
+              🔍 Scan BLE Devices
+            </button>
+            <button id="btn-sim-drop-hr" class="btn btn-secondary" type="button">
+              Simulate HR Dropout
+            </button>
+            <button id="btn-sim-restore-hr" class="btn btn-secondary" type="button">
+              Restore HR
+            </button>
+          </div>
+          <p id="scan-note" class="hint"></p>
+          <div id="scan-results" class="scan-results"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h2>Rider Profile</h2>
+            <span class="hint"><span class="req">*</span> Required fields (defaults pre-filled)</span>
+          </div>
+          <form id="profile-form" class="stack-form">
+            <div class="field">
+              <label for="prof-name">Rider Name <span class="req">*</span></label>
+              <input id="prof-name" type="text" required maxlength="80" value="Garage Rider" />
+            </div>
+            <div class="form-row">
+              <div class="field">
+                <label for="prof-ftp">FTP (Watts) <span class="req">*</span></label>
+                <input id="prof-ftp" type="number" min="50" max="600" required value="200" />
+                <small class="field-help">Scales all structured workouts</small>
+              </div>
+              <div class="field">
+                <label for="prof-max-hr">Max Heart Rate (BPM) <span class="req">*</span></label>
+                <input id="prof-max-hr" type="number" min="100" max="230" required value="185" />
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="field">
+                <label for="prof-weight">Rider Weight (kg) <span class="req">*</span></label>
+                <input id="prof-weight" type="number" step="0.5" min="35" max="200" required value="75.0" />
+              </div>
+              <div class="field">
+                <label for="prof-bike">Bike Weight (kg) <span class="req">*</span></label>
+                <input id="prof-bike" type="number" step="0.5" min="5" max="25" required value="9.0" />
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary">Save Profile</button>
+          </form>
+
+          <hr class="divider" />
+
+          <div class="card-header">
+            <h3>Create Custom Interval Workout</h3>
+          </div>
+          <form id="custom-workout-form" class="stack-form">
+            <div class="form-row">
+              <div class="field">
+                <label for="cw-name">Workout Name <span class="req">*</span></label>
+                <input id="cw-name" type="text" required minlength="2" maxlength="100" placeholder="e.g., Threshold 3x5" />
+              </div>
+              <div class="field">
+                <label for="cw-category">Category <span class="req">*</span></label>
+                <select id="cw-category" required>
+                  <option value="Custom">Custom</option>
+                  <option value="Endurance">Endurance</option>
+                  <option value="Sweet Spot">Sweet Spot</option>
+                  <option value="Threshold">Threshold</option>
+                  <option value="VO2max">VO2max</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="cw-steps">
+                Intervals (one per line: <code>Name, seconds, %FTP, cadence</code>) <span class="req">*</span>
+              </label>
+              <textarea id="cw-steps" rows="4" required>Warmup, 300, 60, 85
+Work Interval 1, 300, 95, 92
+Recovery, 180, 55, 85
+Work Interval 2, 300, 95, 92
+Cooldown, 240, 50, 80</textarea>
+              <small class="field-help">Example: <code>Threshold Block, 300, 100, 90</code> = 5 min at 100% FTP, 90 RPM</small>
+            </div>
+            <button type="submit" class="btn btn-secondary">Save Custom Workout</button>
+          </form>
+        </section>
+      </div>
+    </section>
+
+    <!-- VIEW 3: RIDE HISTORY & FIT EXPORT -->
+    <section id="view-history" class="view" aria-labelledby="tab-history">
+      <div class="card">
+        <div class="card-header">
+          <h2>Saved Garage Rides &amp; Garmin .FIT Export</h2>
+          <button id="btn-refresh-rides" class="btn btn-secondary" type="button">↻ Refresh</button>
+        </div>
+        <p class="hint">
+          Every finished ride is saved locally in SQLite. Download standard <code>.FIT</code> files
+          for Garmin Connect or Strava, or click <strong>Race as Ghost</strong> to ride against yourself.
+        </p>
+        <div id="rides-table-wrap" class="table-wrap">
+          <table class="rides-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Ride</th>
+                <th>Duration</th>
+                <th>Distance</th>
+                <th>Avg / NP</th>
+                <th>IF</th>
+                <th>Avg HR</th>
+                <th>Partner Gap</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="rides-tbody">
+              <tr><td colspan="9" class="empty-cell">No saved rides yet. Complete a ride to see it here!</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
