@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -29,6 +29,7 @@ logging.basicConfig(
 )
 
 STATIC_DIR = Path(__file__).parent / "static"
+MOBILE_DIR = Path(__file__).resolve().parent.parent / "mobile"
 
 
 class HealthResponse(BaseModel):
@@ -106,6 +107,19 @@ def create_app(
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    if MOBILE_DIR.exists():
+
+        @app.get("/mobile", include_in_schema=False)
+        async def mobile_redirect() -> RedirectResponse:
+            """Redirect /mobile to /mobile/ so relative ES module paths resolve cleanly."""
+            return RedirectResponse(url="/mobile/")
+
+        app.mount(
+            "/mobile",
+            StaticFiles(directory=MOBILE_DIR, html=True),
+            name="mobile",
+        )
 
     @app.get("/", include_in_schema=False)
     async def index() -> FileResponse:

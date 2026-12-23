@@ -15,10 +15,34 @@ A local, offline-ready indoor cycling companion for macOS with **dual Bluetooth 
 - **Fault-Tolerant Sensor Handling**: Per-sensor 3-failure circuit breaker with graceful degradation — if your watch HR, cadence, or ANT+ stick drops mid-ride, recording continues safely with self-healing guidance.
 - **Local SQLite History & Garmin `.FIT` Export**: One-click standard `.fit` download ready to upload to **Garmin Connect** or **Strava**.
 
-## Quick Start (macOS)
+## Running on iPhone 17 or iPad in the Garage (No Laptop Needed!)
+
+The `mobile/` folder is a **100% standalone Web Bluetooth web app** designed for **iPhone 17** (portrait) and **iPad** (landscape) — all Bluetooth sensor connections, ERG resistance control, workouts, virtual pacer, ride storage, and `.FIT` export run directly on your iPhone/iPad.
+
+> **Important Apple iOS Note:** Safari does not support Web Bluetooth. Install the free **Bluefy – Web BLE Browser** from the iOS App Store on your iPhone 17 or iPad to connect directly to your Kurt Kinetic Smart Control and Garmin Fenix 6 Pro.
+
+### Option A — Open Over Home Wi-Fi (Mac Stays Inside the House)
+
+1. On your Mac (anywhere on the same Wi-Fi), start the server bound to LAN (`0.0.0.0`):
+   ```bash
+   .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8088
+   ```
+2. In **Bluefy** on your iPhone 17 or iPad in the garage, open:
+   ```text
+   http://Shawns-MacBook-Pro.local:8088/mobile/
+   ```
+   *(Or use your Mac's local IP address, e.g., `http://192.168.x.x:8088/mobile/`.)*
+3. Tap **Sensors** at the bottom, turn **Simulator Mode** **OFF**, and tap **Pair BLE** for your **Kurt Kinetic Smart Control** and **Garmin Fenix 6 Pro** (*Broadcast Heart Rate* mode).
+   - Your **Fenix 6 Pro** continues recording your ANT+ cadence sensor natively, and if your Kurt Kinetic broadcasts trainer cadence over FTMS/CPS, the HUD displays it automatically too.
+
+### Option B — Zero-Server Permanent Hosting (GitHub Pages / Static HTTPS)
+
+Because `mobile/` has zero backend dependencies and includes an offline Service Worker (`sw.js`), you can host the `mobile/` folder on **GitHub Pages** (or any static HTTPS host). Open the HTTPS URL once in **Bluefy** on your iPhone 17 / iPad, and it works offline in the garage even when your Mac is completely shut down.
+
+## Quick Start (Mac Desktop / Garage TV)
 
 ```bash
-# 1. Start the local server (use --port 8088 if 8000 is busy)
+# Start the local desktop server (use --port 8088 if 8000 is busy)
 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8088
 ```
 

@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#0b0f17" />
+  <title>Garage Cycling Partner — Mobile &amp; iPad</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar" role="banner">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">⚡</div>
+      <div>
+        <h1>Garage Partner</h1>
+        <p class="subtitle">iPhone &amp; iPad Standalone · Web Bluetooth</p>
+      </div>
+    </div>
+
+    <div class="header-pills">
+      <button id="btn-sound-toggle" class="pill pill-btn" type="button" aria-pressed="true" title="Interval countdown beeps">
+        🔔 Beeps ON
+      </button>
+      <span id="mode-pill" class="pill pill-sim">SIMULATOR</span>
+    </div>
+  </header>
+
+  <div id="degraded-banner" class="alert-banner hidden" role="alert" aria-live="assertive">
+    <strong>⚠ Sensor Degraded — Ride Recording Continues Safely</strong>
+    <ul id="degraded-list"></ul>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <main class="container" role="main">
+    <!-- TAB 1: LIVE RIDE HUD -->
+    <section id="view-ride" class="view active" aria-label="Live Ride HUD">
+      <!-- Collapsible Pre-Ride Setup -->
+      <details id="setup-drawer" class="card setup-drawer" open>
+        <summary class="drawer-summary">
+          <span>Session Setup</span>
+          <span class="hint">Tap to configure workout &amp; partner</span>
+        </summary>
+        <form id="start-ride-form" class="setup-grid">
+          <div class="field">
+            <label for="ride-workout">Workout Mode <span class="req">*</span></label>
+            <select id="ride-workout" required></select>
+          </div>
+          <div class="field">
+            <label for="ride-pacer-mode">Virtual Partner <span class="req">*</span></label>
+            <select id="ride-pacer-mode" required>
+              <option value="bot" selected>Pacer Bot (Target Watts)</option>
+              <option value="ghost">Past-Ride Ghost</option>
+              <option value="off">Off (Solo)</option>
+            </select>
+          </div>
+          <div class="field" id="field-pacer-watts">
+            <label for="pacer-watts">Pacer Target Watts <span class="req">*</span></label>
+            <input id="pacer-watts" type="number" inputmode="numeric" min="50" max="800" value="180" required />
+          </div>
+          <div class="field hidden" id="field-ghost-ride">
+            <label for="ghost-ride-select">Ghost Ride <span class="req">*</span></label>
+            <select id="ghost-ride-select"></select>
+          </div>
+          <div class="field hidden" id="field-free-watts">
+            <label for="free-ride-watts">Free Ride ERG Watts <span class="req">*</span></label>
+            <input id="free-ride-watts" type="number" inputmode="numeric" min="40" max="1000" value="160" />
+          </div>
+          <div class="field action-field">
+            <button id="btn-start-ride" type="submit" class="btn btn-primary btn-xl">
+              ▶ Start Ride
+            </button>
+          </div>
+        </form>
+      </details>
+
+      <!-- Active Session Bar -->
+      <div class="hud-bar">
+        <div class="hud-bar-left">
+          <span id="hud-status-badge" class="badge badge-idle">IDLE</span>
+          <span id="hud-title" class="hud-title">Ready to Ride</span>
+        </div>
+        <div class="hud-clock">
+          <span class="clock-label">ELAPSED</span>
+          <span id="hud-elapsed" class="clock-value">00:00</span>
+        </div>
+      </div>
+
+      <!-- 4 High-Contrast Garage Metrics (2x2 on iPhone 17, 4x1 on iPad Landscape) -->
+      <div class="metrics-grid" aria-label="Live cycling telemetry">
+        <article class="metric-card metric-power">
+          <div class="metric-label">POWER (3s)</div>
+          <div class="metric-value"><span id="val-power-3s">0</span><span class="unit">W</span></div>
+          <div class="metric-sub">
+            ERG: <strong id="val-target-watts" class="accent-cyan">—</strong> · Inst <strong id="val-power-inst">0W</strong>
+          </div>
+        </article>
+
+        <article class="metric-card metric-hr">
+          <div class="metric-label">HEART RATE</div>
+          <div class="metric-value"><span id="val-hr">--</span><span class="unit">BPM</span></div>
+          <div class="metric-sub">
+            Fenix 6 Pro · <strong id="val-hr-pct">--% Max</strong>
+          </div>
+        </article>
+
+        <article class="metric-card metric-cadence">
+          <div class="metric-label">CADENCE</div>
+          <div class="metric-value"><span id="val-cadence">--</span><span class="unit">RPM</span></div>
+          <div class="metric-sub">
+            Target: <strong id="val-target-cadence">--</strong>
+          </div>
+        </article>
+
+        <article class="metric-card metric-speed">
+          <div class="metric-label">VIRTUAL SPEED</div>
+          <div class="metric-value"><span id="val-speed-mph">0.0</span><span class="unit">MPH</span></div>
+          <div class="metric-sub">
+            Dist: <strong id="val-distance">0.00 km</strong>
+          </div>
+        </article>
+      </div>
+
+      <!-- Virtual Partner + Structured Workout (stacked on iPhone, side-by-side on iPad landscape) -->
+      <div class="charts-grid">
+        <section class="card pacer-card" aria-label="Virtual Training Partner">
+          <div class="card-head-tight">
+            <div>
+              <h2 class="card-title">Partner: <span id="pacer-label">Pacer Bot</span></h2>
+              <p class="hint"><strong id="pacer-watts-live">0W</strong> · <strong id="pacer-speed-live">0.0 mph</strong></p>
+            </div>
+            <div id="pacer-gap-badge" class="gap-badge gap-even">Even</div>
+          </div>
+          <svg id="pacer-svg" class="pacer-svg" viewBox="0 0 600 92" role="img" aria-label="Virtual partner gap track"></svg>
+        </section>
+
+        <section class="card workout-card" aria-label="Structured workout timeline">
+          <div class="card-head-tight">
+            <div>
+              <h2 id="wo-step-name" class="card-title">Select a workout</h2>
+              <p id="wo-cue" class="cue-text">Tap Start Ride above to begin.</p>
+            </div>
+            <div class="interval-countdown">
+              <span class="clock-label">INTERVAL</span>
+              <span id="wo-step-remaining" class="countdown-value">00:00</span>
+              <span id="wo-next-step" class="hint">Next: —</span>
+            </div>
+          </div>
+          <svg id="workout-svg" class="workout-svg" viewBox="0 0 600 130" role="img" aria-label="Workout power profile"></svg>
+        </section>
+      </div>
+
+      <!-- Thumb-friendly Sweat-Proof Ride Controls -->
+      <div class="touch-controls" aria-label="Live ride controls">
+        <button id="btn-bias-down" class="btn btn-secondary btn-touch" type="button">−5% ERG</button>
+        <div id="hud-bias-value" class="bias-pill">100%</div>
+        <button id="btn-bias-up" class="btn btn-secondary btn-touch" type="button">+5% ERG</button>
+        <button id="btn-pause-resume" class="btn btn-warn btn-touch" type="button" disabled>⏸ Pause</button>
+        <button id="btn-finish-ride" class="btn btn-danger btn-touch" type="button" disabled>■ Finish</button>
+      </div>
+
+      <!-- Post-ride quick .FIT export card -->
+      <div id="ride-saved-card" class="card saved-card hidden" aria-live="polite">
+        <div>
+          <h3 class="card-title">Ride Saved on Device!</h3>
+          <p id="saved-summary-text" class="hint"></p>
+        </div>
+        <button id="btn-export-last-fit" class="btn btn-primary btn-touch" type="button">
+          ⬇ Export / Share .FIT
+        </button>
+      </div>
+    </section>
+
+    <!-- TAB 2: BLUETOOTH SENSORS & PROFILE -->
+    <section id="view-sensors" class="view" aria-label="Bluetooth Sensors and Profile">
+      <div class="two-col">
+        <section class="card">
+          <div class="card-head-tight">
+            <h2 class="card-title">Direct Bluetooth Sensors</h2>
+            <label class="toggle-label">
+              <input id="chk-simulator-mode" type="checkbox" checked />
+              <span>Simulator Mode</span>
+            </label>
+          </div>
+
+          <div id="ble-env-banner" class="info-box">Checking Web Bluetooth support...</div>
+
+          <div class="sensor-list">
+            <div class="sensor-row">
+              <div>
+                <div class="sensor-name">Kurt Kinetic Smart Control <span id="st-trainer" class="sensor-state state-simulated">SIMULATED</span></div>
+                <div id="meta-trainer" class="hint">FTMS / Kinetic ERG Resistance &amp; Power</div>
+              </div>
+              <button id="btn-pair-trainer" class="btn btn-primary btn-sm" type="button">Pair BLE</button>
+            </div>
+
+            <div class="sensor-row">
+              <div>
+                <div class="sensor-name">Garmin Fenix 6 Pro (HR) <span id="st-hr" class="sensor-state state-simulated">SIMULATED</span></div>
+                <div id="meta-hr" class="hint">Enable Broadcast Heart Rate on watch (BLE 0x180D)</div>
+              </div>
+              <button id="btn-pair-hr" class="btn btn-primary btn-sm" type="button">Pair BLE</button>
+            </div>
+
+            <div class="sensor-row">
+              <div>
+                <div class="sensor-name">BLE Cadence (Optional) <span id="st-cadence" class="sensor-state state-simulated">SIMULATED</span></div>
+                <div id="meta-cadence" class="hint">Uses trainer cadence if broadcast; Fenix 6 Pro records ANT+ cadence natively.</div>
+              </div>
+              <button id="btn-pair-cadence" class="btn btn-secondary btn-sm" type="button">Pair BLE</button>
+            </div>
+          </div>
+
+          <div class="sim-tools">
+            <button id="btn-sim-drop-hr" class="btn btn-secondary btn-sm" type="button">Test HR Dropout</button>
+            <button id="btn-sim-restore-hr" class="btn btn-secondary btn-sm" type="button">Restore HR</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2 class="card-title">Rider Profile</h2>
+          <p class="hint"><span class="req">*</span> Saved locally on this iPhone / iPad.</p>
+          <form id="profile-form" class="stack-form">
+            <div class="field">
+              <label for="prof-name">Rider Name <span class="req">*</span></label>
+              <input id="prof-name" type="text" required maxlength="80" />
+            </div>
+            <div class="form-row">
+              <div class="field">
+                <label for="prof-ftp">FTP (Watts) <span class="req">*</span></label>
+                <input id="prof-ftp" type="number" inputmode="numeric" min="50" max="600" required />
+              </div>
+              <div class="field">
+                <label for="prof-max-hr">Max HR (BPM) <span class="req">*</span></label>
+                <input id="prof-max-hr" type="number" inputmode="numeric" min="100" max="230" required />
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="field">
+                <label for="prof-weight">Weight (kg) <span class="req">*</span></label>
+                <input id="prof-weight" type="number" inputmode="decimal" step="0.5" min="35" max="200" required />
+              </div>
+              <div class="field">
+                <label for="prof-bike">Bike (kg) <span class="req">*</span></label>
+                <input id="prof-bike" type="number" inputmode="decimal" step="0.5" min="5" max="25" required />
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary btn-touch">Save Profile</button>
+          </form>
+
+          <hr class="divider" />
+
+          <h3 class="card-title">Add Custom Workout</h3>
+          <form id="custom-workout-form" class="stack-form">
+            <div class="field">
+              <label for="cw-name">Workout Name <span class="req">*</span></label>
+              <input id="cw-name" type="text" required placeholder="e.g., Threshold 3x5" />
+            </div>
+            <div class="field">
+              <label for="cw-steps">Intervals (<code>Name, sec, %FTP, rpm</code>) <span class="req">*</span></label>
+              <textarea id="cw-steps" rows="4" required>Warmup, 300, 60, 85
+Work 1, 300, 95, 92
+Recover, 180, 55, 85
+Work 2, 300, 95, 92
+Cooldown, 240, 50, 80</textarea>
+            </div>
+            <button type="submit" class="btn btn-secondary btn-touch">Save Custom Workout</button>
+          </form>
+        </section>
+      </div>
+    </section>
+
+    <!-- TAB 3: RIDE HISTORY & .FIT EXPORT -->
+    <section id="view-history" class="view" aria-label="Ride History and FIT Export">
+      <section class="card">
+        <h2 class="card-title">Saved Rides &amp; Garmin .FIT Export</h2>
+        <p class="hint">
+          Stored offline on this iPhone / iPad. Export standard <code>.FIT</code> files via Share Sheet / Download,
+          or tap <strong>👻 Ghost</strong> to race against your own past ride.
+        </p>
+        <div id="rides-list" class="rides-list"></div>
+      </section>
+    </section>
+  </main>
+
+  <!-- Sticky Touch Bottom Navigation (Thumb-friendly on iPhone 17 & iPad) -->
+  <nav class="bottom-nav" role="tablist" aria-label="App Navigation">
+    <button id="nav-ride" class="nav-btn active" role="tab" aria-selected="true" data-view="view-ride">
+      <span class="nav-icon" aria-hidden="true">🚴</span>
+      <span>Ride HUD</span>
+    </button>
+    <button id="nav-sensors" class="nav-btn" role="tab" aria-selected="false" data-view="view-sensors">
+      <span class="nav-icon" aria-hidden="true">📡</span>
+      <span>Sensors</span>
+    </button>
+    <button id="nav-history" class="nav-btn" role="tab" aria-selected="false" data-view="view-history">
+      <span class="nav-icon" aria-hidden="true">📊</span>
+      <span>History</span>
+    </button>
+  </nav>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

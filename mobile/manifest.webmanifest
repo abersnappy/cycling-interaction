@@ -1,0 +1,10 @@
+{
+  "name": "Garage Cycling Training Partner",
+  "short_name": "Garage Partner",
+  "description": "Standalone Web Bluetooth indoor cycling HUD for Kurt Kinetic Smart Control and Garmin Fenix 6 Pro.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b0f17",
+  "theme_color": "#0b0f17",
+  "orientation": "any"
+}

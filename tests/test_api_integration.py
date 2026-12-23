@@ -147,6 +147,15 @@ async def test_full_garage_ride_lifecycle_and_fit_download(tmp_path: Path) -> No
         assert erg.status_code == 200
         assert erg.json()["snapshot"]["workout"]["target_watts"] == 240
 
+        # Verify standalone iPhone/iPad mobile app is served cleanly at /mobile/
+        mob_redirect = await client.get("/mobile", follow_redirects=False)
+        assert mob_redirect.status_code in (302, 307)
+        mob_html = await client.get("/mobile/")
+        assert mob_html.status_code == 200
+        assert "Garage Partner" in mob_html.text
+        mob_js = await client.get("/mobile/js/ble_protocols.js")
+        assert mob_js.status_code == 200
+
         # Verify SSE endpoint emits immediate valid JSON event
         stream_resp = await client.get("/api/telemetry/stream?max_events=1")
         assert stream_resp.status_code == 200
