@@ -1,9 +1,11 @@
-"""Build a zero-dependency classic IIFE bundle (mobile/bundle.js) from modular mobile/js/*.js files.
+"""Build classic mobile/bundle.js and single-file mobile/standalone.html from mobile/js/*.js.
 
-Why: Bluefy on iOS/iPadOS can block or stall ES `<script type="module">` sub-fetches over
-plain local `http://` LAN URLs. Keeping modular ES source files in `mobile/js/` preserves
-clean architecture and Node unit tests, while `mobile/bundle.js` guarantees instant loading
-in Bluefy over both HTTP LAN and HTTPS.
+Why:
+- Keeps modular ES source files (`mobile/js/*.js`) for clean architecture and Node unit tests.
+- Generates `mobile/bundle.js` (classic IIFE, no ES module sub-fetches).
+- Generates `mobile/standalone.html` (all CSS + JS inlined) so iOS WebViews like Bluefy receive
+  the entire Garage Cycling Partner UI in a single `GET /mobile/ 200 OK` response with zero
+  subresource fetches.
 """
 
 from __future__ import annotations
@@ -14,9 +16,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MOBILE_DIR = ROOT / "mobile"
 JS_DIR = MOBILE_DIR / "js"
-OUTPUT_FILE = MOBILE_DIR / "bundle.js"
+BUNDLE_FILE = MOBILE_DIR / "bundle.js"
+STANDALONE_FILE = MOBILE_DIR / "standalone.html"
 
-# Dependency-ordered module list
 MODULE_ORDER = [
     "ble_protocols.js",
     "ble_client.js",
@@ -56,10 +58,30 @@ def build_bundle() -> Path:
     parts.append("})();")
     parts.append("")
 
-    OUTPUT_FILE.write_text("\n".join(parts), encoding="utf-8")
-    return OUTPUT_FILE
+    bundle_js = "\n".join(parts)
+    BUNDLE_FILE.write_text(bundle_js, encoding="utf-8")
+
+    # Build zero-subrequest single-file HTML for Bluefy / iOS WebView reliability
+    html_src = (MOBILE_DIR / "index.html").read_text(encoding="utf-8")
+    css_src = (MOBILE_DIR / "styles.css").read_text(encoding="utf-8")
+
+    standalone_html = html_src.replace(
+        '  <link rel="manifest" href="./manifest.webmanifest" />\n', ""
+    )
+    standalone_html = standalone_html.replace(
+        '  <link rel="stylesheet" href="./styles.css" />',
+        f"  <style>\n{css_src}\n  </style>",
+    )
+    safe_js = bundle_js.replace("</script>", "<\\/script>")
+    standalone_html = standalone_html.replace(
+        '  <script src="./bundle.js" defer></script>',
+        f"  <script>\n{safe_js}\n  </script>",
+    )
+    STANDALONE_FILE.write_text(standalone_html, encoding="utf-8")
+    return BUNDLE_FILE
 
 
 if __name__ == "__main__":
     out = build_bundle()
     print(f"Built {out} ({out.stat().st_size} bytes)")
+    print(f"Built {STANDALONE_FILE} ({STANDALONE_FILE.stat().st_size} bytes)")

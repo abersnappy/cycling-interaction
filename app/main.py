@@ -112,8 +112,15 @@ def create_app(
 
         @app.get("/mobile", include_in_schema=False)
         async def mobile_redirect() -> RedirectResponse:
-            """Redirect /mobile to /mobile/ so relative ES module paths resolve cleanly."""
+            """Redirect /mobile to /mobile/ so relative paths resolve cleanly."""
             return RedirectResponse(url="/mobile/")
+
+        @app.get("/mobile/", include_in_schema=False)
+        async def mobile_index() -> FileResponse:
+            """Serve single-request standalone HTML so iOS Bluefy loads with zero subfetches."""
+            standalone = MOBILE_DIR / "standalone.html"
+            target = standalone if standalone.exists() else MOBILE_DIR / "index.html"
+            return FileResponse(target, headers={"Cache-Control": "no-store"})
 
         app.mount(
             "/mobile",

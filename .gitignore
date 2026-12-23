@@ -5,6 +5,7 @@ __pycache__/
 .ruff_cache/
 data/
 logs/
+certs/
 dist/
 *.db
 *.db-journal
