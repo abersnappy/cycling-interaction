@@ -1,15 +1,10 @@
-const CACHE_NAME = "garage-partner-mobile-v1";
+const CACHE_NAME = "garage-partner-mobile-v2";
 const ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./manifest.webmanifest",
-  "./js/app.js",
-  "./js/ble_protocols.js",
-  "./js/ble_client.js",
-  "./js/physics_and_engines.js",
-  "./js/fit_exporter.js",
-  "./js/storage.js",
+  "./bundle.js",
 ];
 
 self.addEventListener("install", (event) => {

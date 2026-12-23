@@ -302,6 +302,16 @@ Cooldown, 240, 50, 80</textarea>
     </button>
   </nav>
 
-  <script type="module" src="./js/app.js"></script>
+  <script>
+    window.addEventListener("error", function (e) {
+      var el = document.getElementById("degraded-banner");
+      var list = document.getElementById("degraded-list");
+      if (el && list) {
+        list.innerHTML = "<li>Mobile script error: " + String(e.message || e) + "</li>";
+        el.classList.remove("hidden");
+      }
+    });
+  </script>
+  <script src="./bundle.js" defer></script>
 </body>
 </html>
